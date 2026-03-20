@@ -8,6 +8,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 load_dotenv()
 
+ALLOWED_ORIGINS = os.environ.get(
+    "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+).split(",")
+
 app = FastAPI(
     title="Reasoning OS",
     description="Multi-agent epistemological reasoning system",
@@ -16,7 +20,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -8,9 +8,9 @@ from typing import AsyncGenerator
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from agents.lenses import LENS_CONFIGS, get_all_agents
-from agents.synthesizer import Synthesizer
+from agents.lenses import LENS_CONFIGS
 from graph.reasoning_graph import create_reasoning_graph, run_reasoning_stream
+from utils.parsing import parse_synthesis_sections
 
 from .models import (
     AnalyzeRequest,
@@ -52,7 +52,7 @@ async def _stream_analysis(req: AnalyzeRequest) -> AsyncGenerator[str, None]:
     Delegates to run_reasoning_stream() which handles all orchestration.
     Events are emitted via the shared event_queue as they happen.
     """
-    session_id = str(uuid.uuid4())[:8]
+    session_id = uuid.uuid4().hex[:16]
     event_queue: asyncio.Queue[dict | None] = asyncio.Queue()
 
     # Run full pipeline in background, events arrive via queue
@@ -106,28 +106,14 @@ async def analyze_sync(req: AnalyzeRequest):
         "synthesis": "",
     })
     synthesis = result.get("synthesis", "")
-    agreements, trade_offs = [], []
-    section = None
-    for line in synthesis.split("\n"):
-        s = line.strip()
-        sl = s.lower()
-        if "genuine agreement" in sl or "convergence" in sl:
-            section = "a"
-        elif "trade-off" in sl or "irreducible tension" in sl:
-            section = "t"
-        elif s.startswith("#"):
-            section = None
-        if s.startswith("- ") and section == "a":
-            agreements.append(s[2:])
-        if s.startswith("- ") and section == "t":
-            trade_offs.append(s[2:])
+    agreements, trade_offs = parse_synthesis_sections(synthesis)
     return SyncAnalyzeResponse(
         question=req.question,
         analyses=result.get("analyses", {}),
         debates=result.get("debates", []),
         synthesis=synthesis,
-        key_agreements=agreements[:10],
-        key_trade_offs=trade_offs[:10],
+        key_agreements=agreements,
+        key_trade_offs=trade_offs,
     )
 
 

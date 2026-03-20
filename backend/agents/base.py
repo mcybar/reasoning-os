@@ -43,7 +43,7 @@ class LensAgent:
             if chunk.content:
                 yield chunk.content
 
-    async def debate(self, question: str, all_analyses: str, debate_prompt: str):
+    async def debate(self, debate_prompt: str):
         """Stream debate critique based on all agents' analyses."""
         messages = [
             SystemMessage(content=self.config.system_prompt),

@@ -11,6 +11,7 @@ from agents.base import LensAgent
 from agents.lenses import LENS_CONFIGS, get_all_agents
 from agents.prompts import DEBATE_PROMPT
 from agents.synthesizer import Synthesizer
+from utils.parsing import parse_synthesis_sections
 
 from .state import ReasoningState
 
@@ -90,7 +91,7 @@ async def _run_single_debate(
         })
 
     chunks: list[str] = []
-    async for chunk in agent.debate(question, all_analyses_text, prompt):
+    async for chunk in agent.debate(prompt):
         chunks.append(chunk)
         if event_queue:
             await event_queue.put({
@@ -200,29 +201,13 @@ async def run_synthesis(
     full_text = "".join(chunks)
 
     if event_queue:
-        # Extract agreements and trade-offs from synthesis text
-        agreements, trade_offs = [], []
-        section = None
-        for line in full_text.split("\n"):
-            s = line.strip()
-            sl = s.lower()
-            if "genuine agreement" in sl or "convergence" in sl:
-                section = "a"
-            elif "trade-off" in sl or "irreducible tension" in sl:
-                section = "t"
-            elif s.startswith("#"):
-                section = None
-            if s.startswith("- ") and section == "a":
-                agreements.append(s[2:])
-            if s.startswith("- ") and section == "t":
-                trade_offs.append(s[2:])
-
+        agreements, trade_offs = parse_synthesis_sections(full_text)
         await event_queue.put({
             "event": "synthesis_complete",
             "data": {
                 "content": full_text,
-                "agreements": agreements[:10],
-                "trade_offs": trade_offs[:10],
+                "agreements": agreements,
+                "trade_offs": trade_offs,
             },
         })
 
