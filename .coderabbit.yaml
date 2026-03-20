@@ -1,0 +1,61 @@
+language: en-US
+
+reviews:
+  profile: assertive
+  high_level_summary: true
+  auto_review:
+    enabled: true
+    drafts: false
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  learnings:
+    scope: auto
+  issues:
+    scope: auto
+  jira:
+    project_keys: []
+  linear:
+    team_keys: []
+  pull_requests:
+    scope: auto
+
+path_instructions:
+  - path: "**"
+    instructions: |
+      This is a Reasoning OS — a multi-agent epistemological analysis system.
+      Read README.md for full architecture context.
+      Read TASK.md for the original build spec.
+
+      Key architecture:
+      - Backend: FastAPI + LangGraph + langchain-anthropic (Python)
+      - Frontend: Next.js 14 + Tailwind + shadcn/ui (TypeScript)
+      - 6 parallel epistemological lens agents (Lambda, Sigma, Omega, Phi, Psi, Delta)
+      - Agents debate each other in rounds, then a synthesizer produces recommendations
+      - SSE streaming for real-time UI updates
+      - Sync endpoint for OpenClaw tool integration
+
+      Review priorities:
+      1. No dummy/placeholder data or fake functions
+      2. Async correctness (race conditions, proper cleanup, exception propagation)
+      3. SSE event protocol consistency between backend and frontend
+      4. LangGraph state management correctness
+      5. Security (no API keys in code, proper CORS, input validation)
+
+  - path: "backend/**"
+    instructions: |
+      Python backend using FastAPI + LangGraph.
+      Model is configurable via REASONING_MODEL env var.
+      Two API paths: SSE streaming (/api/analyze) and sync JSON (/api/openclaw/analyze).
+      Both MUST use the same orchestration logic (run_reasoning_stream / create_reasoning_graph).
+      Watch for: hardcoded model names, dead code, duplicate orchestration paths.
+
+  - path: "frontend/**"
+    instructions: |
+      Next.js 14 App Router with TypeScript.
+      SSE streaming via custom useReasoning hook.
+      Dark themed UI with per-agent color coding.
+      Watch for: SSE event type mismatches with backend, proper cleanup on unmount,
+      state management race conditions in the streaming hook.
