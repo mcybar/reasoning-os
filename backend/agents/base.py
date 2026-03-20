@@ -2,8 +2,12 @@
 
 from dataclasses import dataclass
 
+import os
+
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, SystemMessage
+
+MODEL_NAME = os.environ.get("REASONING_MODEL", "claude-sonnet-4-6")
 
 
 @dataclass
@@ -24,7 +28,7 @@ class LensAgent:
     def __init__(self, config: LensConfig):
         self.config = config
         self.llm = ChatAnthropic(
-            model="claude-sonnet-4-6",
+            model=MODEL_NAME,
             max_tokens=4096,
             temperature=0.7,
         )

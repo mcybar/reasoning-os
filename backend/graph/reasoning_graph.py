@@ -200,12 +200,29 @@ async def run_synthesis(
     full_text = "".join(chunks)
 
     if event_queue:
+        # Extract agreements and trade-offs from synthesis text
+        agreements, trade_offs = [], []
+        section = None
+        for line in full_text.split("\n"):
+            s = line.strip()
+            sl = s.lower()
+            if "genuine agreement" in sl or "convergence" in sl:
+                section = "a"
+            elif "trade-off" in sl or "irreducible tension" in sl:
+                section = "t"
+            elif s.startswith("#"):
+                section = None
+            if s.startswith("- ") and section == "a":
+                agreements.append(s[2:])
+            if s.startswith("- ") and section == "t":
+                trade_offs.append(s[2:])
+
         await event_queue.put({
             "event": "synthesis_complete",
             "data": {
                 "content": full_text,
-                "agreements": [],
-                "trade_offs": [],
+                "agreements": agreements[:10],
+                "trade_offs": trade_offs[:10],
             },
         })
 
@@ -270,6 +287,10 @@ async def run_reasoning_stream(
     logger.info("Starting synthesis")
     result = await run_synthesis(state, event_queue)
     state["synthesis"] = result["synthesis"]
+
+    # Signal completion to the event consumer
+    if event_queue:
+        await event_queue.put(None)
 
     return {
         "question": state["question"],

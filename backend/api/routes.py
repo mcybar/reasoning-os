@@ -9,10 +9,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from agents.lenses import LENS_CONFIGS, get_all_agents
-from agents.prompts import DEBATE_PROMPT
 from agents.synthesizer import Synthesizer
-from graph.reasoning_graph import create_reasoning_graph
-from graph.state import ReasoningState
+from graph.reasoning_graph import create_reasoning_graph, run_reasoning_stream
 
 from .models import (
     AnalyzeRequest,
@@ -24,7 +22,7 @@ from .models import (
 
 router = APIRouter()
 
-# In-memory session store
+# In-memory session store (swap for Redis/DB in production)
 _sessions: dict[str, SessionResponse] = {}
 
 
@@ -49,123 +47,39 @@ def _sse(event: str, data: dict) -> str:
 
 
 async def _stream_analysis(req: AnalyzeRequest) -> AsyncGenerator[str, None]:
-    """Stream the full reasoning pipeline as SSE events."""
+    """Stream the full reasoning pipeline as SSE events.
+
+    Delegates to run_reasoning_stream() which handles all orchestration.
+    Events are emitted via the shared event_queue as they happen.
+    """
     session_id = str(uuid.uuid4())[:8]
-    agents = get_all_agents()
-    analyses: dict[str, str] = {}
-    debates: list[dict] = []
-    event_queue: asyncio.Queue[str | None] = asyncio.Queue()
+    event_queue: asyncio.Queue[dict | None] = asyncio.Queue()
 
-    # --- Phase 1: Parallel Analysis ---
-    yield _sse("phase", {"phase": "analysis"})
+    # Run full pipeline in background, events arrive via queue
+    pipeline_task = asyncio.create_task(
+        run_reasoning_stream(req.question, req.rounds, event_queue)
+    )
 
-    async def _analyze_worker(key, agent):
-        await event_queue.put(_sse("lens_start", {
-            "lens": key, "name": agent.config.name,
-            "symbol": agent.config.symbol, "color": agent.config.color,
-        }))
-        chunks = []
-        async for chunk in agent.analyze(req.question):
-            chunks.append(chunk)
-            await event_queue.put(_sse("lens_chunk", {"lens": key, "chunk": chunk}))
-        full = "".join(chunks)
-        analyses[key] = full
-        await event_queue.put(_sse("lens_complete", {"lens": key, "content": full}))
-
-    # Fan out all 6 agents, drain queue as they produce
-    tasks = [asyncio.create_task(_analyze_worker(k, a)) for k, a in agents.items()]
-
-    # Drain events while tasks run
+    # Drain events as they arrive; None sentinel signals completion
     while True:
-        all_done = all(t.done() for t in tasks)
-        try:
-            ev = event_queue.get_nowait()
-            if ev:
-                yield ev
-        except asyncio.QueueEmpty:
-            if all_done:
-                break
-            await asyncio.sleep(0.05)
+        event = await event_queue.get()
+        if event is None:
+            break
+        yield _sse(event["event"], event["data"])
 
-    # Propagate any exceptions
-    for t in tasks:
-        if t.exception():
-            raise t.exception()
+    # Propagate any pipeline errors
+    if not pipeline_task.cancelled() and pipeline_task.exception():
+        raise pipeline_task.exception()
 
-    # --- Phase 2: Debate Rounds ---
-    for round_num in range(1, req.rounds + 1):
-        yield _sse("phase", {"phase": "debate", "round": round_num})
-
-        context = "\n\n".join(
-            f"### {LENS_CONFIGS[k].symbol} {LENS_CONFIGS[k].name}\n{v}"
-            for k, v in analyses.items()
-        )
-        if debates:
-            prior = "\n\n".join(
-                f"**Round {d['round']} — {d['from']}:**\n{d['critique']}"
-                for d in debates
-            )
-            context += f"\n\n## Prior Debates\n{prior}"
-
-        round_debates: list[dict] = []
-        debate_queue: asyncio.Queue[str | None] = asyncio.Queue()
-
-        async def _debate_worker(key, agent, ctx=context, rn=round_num):
-            await debate_queue.put(_sse("debate_start", {
-                "round": rn, "from": key,
-                "symbol": agent.config.symbol, "name": agent.config.name,
-                "color": agent.config.color,
-            }))
-            prompt = DEBATE_PROMPT.format(
-                name=f"{agent.config.symbol} {agent.config.name}",
-                lens_name=key, question=req.question, all_analyses=ctx,
-            )
-            chunks = []
-            async for chunk in agent.debate(req.question, ctx, prompt):
-                chunks.append(chunk)
-                await debate_queue.put(_sse("debate_chunk", {
-                    "round": rn, "from": key, "chunk": chunk,
-                }))
-            full = "".join(chunks)
-            entry = {"round": rn, "from": key, "to": "all", "critique": full}
-            round_debates.append(entry)
-            await debate_queue.put(_sse("debate_complete", {
-                "round": rn, "from": key, "content": full,
-            }))
-
-        dtasks = [asyncio.create_task(_debate_worker(k, a)) for k, a in agents.items()]
-        while True:
-            all_done = all(t.done() for t in dtasks)
-            try:
-                ev = debate_queue.get_nowait()
-                if ev:
-                    yield ev
-            except asyncio.QueueEmpty:
-                if all_done:
-                    break
-                await asyncio.sleep(0.05)
-        for t in dtasks:
-            if t.exception():
-                raise t.exception()
-        debates.extend(round_debates)
-
-    # --- Phase 3: Synthesis ---
-    yield _sse("phase", {"phase": "synthesis"})
-    yield _sse("synthesis_start", {})
-
-    synth = Synthesizer()
-    synth_chunks = []
-    async for chunk in synth.synthesize(req.question, analyses, debates):
-        synth_chunks.append(chunk)
-        yield _sse("synthesis_chunk", {"chunk": chunk})
-
-    synthesis_text = "".join(synth_chunks)
-    yield _sse("synthesis_complete", {"content": synthesis_text})
+    result = pipeline_task.result()
 
     # Store session
     _sessions[session_id] = SessionResponse(
-        session_id=session_id, question=req.question,
-        analyses=analyses, debates=debates, synthesis=synthesis_text,
+        session_id=session_id,
+        question=req.question,
+        analyses=result["analyses"],
+        debates=result["debates"],
+        synthesis=result["synthesis"],
     )
     yield _sse("done", {"session_id": session_id})
 
@@ -181,11 +95,15 @@ async def analyze_stream(req: AnalyzeRequest):
 
 @router.post("/openclaw/analyze", response_model=SyncAnalyzeResponse)
 async def analyze_sync(req: AnalyzeRequest):
-    """Synchronous analysis for OpenClaw tool use."""
+    """Synchronous analysis for OpenClaw tool use. Returns complete JSON."""
     graph = create_reasoning_graph()
     result = await graph.ainvoke({
-        "question": req.question, "rounds": req.rounds,
-        "current_round": 0, "analyses": {}, "debates": [], "synthesis": "",
+        "question": req.question,
+        "rounds": req.rounds,
+        "current_round": 0,
+        "analyses": {},
+        "debates": [],
+        "synthesis": "",
     })
     synthesis = result.get("synthesis", "")
     agreements, trade_offs = [], []
@@ -193,21 +111,23 @@ async def analyze_sync(req: AnalyzeRequest):
     for line in synthesis.split("\n"):
         s = line.strip()
         sl = s.lower()
-        if "agreement" in sl or "converge" in sl:
+        if "genuine agreement" in sl or "convergence" in sl:
             section = "a"
-        elif "trade-off" in sl or "tension" in sl or "trade_off" in sl:
+        elif "trade-off" in sl or "irreducible tension" in sl:
             section = "t"
         elif s.startswith("#"):
             section = None
-        if s.startswith("- "):
-            if section == "a":
-                agreements.append(s[2:])
-            elif section == "t":
-                trade_offs.append(s[2:])
+        if s.startswith("- ") and section == "a":
+            agreements.append(s[2:])
+        if s.startswith("- ") and section == "t":
+            trade_offs.append(s[2:])
     return SyncAnalyzeResponse(
-        question=req.question, analyses=result.get("analyses", {}),
-        debates=result.get("debates", []), synthesis=synthesis,
-        key_agreements=agreements[:10], key_trade_offs=trade_offs[:10],
+        question=req.question,
+        analyses=result.get("analyses", {}),
+        debates=result.get("debates", []),
+        synthesis=synthesis,
+        key_agreements=agreements[:10],
+        key_trade_offs=trade_offs[:10],
     )
 
 

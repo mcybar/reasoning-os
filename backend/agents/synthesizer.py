@@ -3,6 +3,7 @@
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from .base import MODEL_NAME
 from .prompts import SYNTHESIS_PROMPT
 
 
@@ -11,7 +12,7 @@ class Synthesizer:
 
     def __init__(self):
         self.llm = ChatAnthropic(
-            model="claude-sonnet-4-6",
+            model=MODEL_NAME,
             max_tokens=4096,
             temperature=0.5,
         )
